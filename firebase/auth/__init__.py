@@ -14,6 +14,7 @@ A simple python wrapper for Google's
 
 import json
 import math
+from typing import Optional
 import webbrowser
 from http.server import HTTPServer, BaseHTTPRequestHandler
 
@@ -29,6 +30,7 @@ from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption,
 
 from firebase._exception import raise_detailed_error
 from firebase.auth.oauth_flow import start_oauth_flow
+from .typing import ActionCodeSettings, UserRecord
 
 
 class Auth:
@@ -670,6 +672,188 @@ class Auth:
 
 		return claims
 
+	async def generate_password_reset_link(self, email: str, action_code_settings: Optional[ActionCodeSettings] = None) -> str:
+		"""Generates the out-of-band email action link for password reset flows for the specified
+		email address.
+
+		Args:
+			email: The email of the user whose password is to be reset.
+			action_code_settings: ``firebase.auth.ActionCodeSettings`` instance (optional). Defines whether
+				the link is to be handled by a mobile app and the additional state information to
+				be passed in the deep link.
+
+		Returns:
+			link: The password reset link created by the API
+
+		Raises:
+			ValueError: If the provided arguments are invalid
+			EmailNotFoundError: If no user exists for the specified email address.
+			FirebaseError: If an error occurs while generating the link
+		"""
+
+		if not self.credentials.valid:
+			self.credentials.refresh(Request())
+
+		access_token = self.credentials.token
+
+		headers = {"Authorization": "Bearer " + access_token, "content-type": "application/json; charset=UTF-8"}
+
+		request_ref = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={0}".format(self.api_key)
+
+		payload = {
+			'requestType': 'PASSWORD_RESET',
+			'email': email,
+			'returnOobLink': True
+		}
+
+		if action_code_settings:
+			payload.update(action_code_settings)
+
+		request_object = await self.requests.post(request_ref, headers=headers, json=payload)
+
+		raise_detailed_error(request_object)
+
+		response = request_object.json()
+		return response['oobLink']
+
+	async def generate_email_verification_link(self, email: str, action_code_settings: Optional[ActionCodeSettings] = None) -> str:
+		"""Generates the out-of-band email action link for email verification flows for the
+		specified email address.
+
+		Args:
+			email: The email of the user to be verified.
+			action_code_settings: ``ActionCodeSettings`` instance (optional). Defines whether
+				the link is to be handled by a mobile app and the additional state information to
+				be passed in the deep link.
+
+		Returns:
+			link: The email verification link created by the API
+
+		Raises:
+			ValueError: If the provided arguments are invalid
+			UserNotFoundError: If no user exists for the specified email address.
+			FirebaseError: If an error occurs while generating the link
+		"""
+
+		if not self.credentials.valid:
+			self.credentials.refresh(Request())
+
+		access_token = self.credentials.token
+
+		headers = {"Authorization": "Bearer " + access_token, "content-type": "application/json; charset=UTF-8"}
+
+		request_ref = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={0}".format(self.api_key)
+
+		payload = {"requestType": "VERIFY_EMAIL", "email": email, 'returnOobLink': True}
+
+		if action_code_settings:
+			payload.update(action_code_settings)
+
+		request_object = await self.requests.post(request_ref, headers=headers, json=payload)
+
+		raise_detailed_error(request_object)
+
+		response = request_object.json()
+		return response['oobLink']
+
+
+	async def get_user(self, uid: str) -> UserRecord:
+		"""Gets the user data corresponding to the specified user ID.
+
+		Args:
+			uid: A user ID string.
+
+		Returns:
+			UserRecord: A user record instance.
+
+		Raises:
+			ValueError: If the user ID is None, empty or malformed.
+			UserNotFoundError: If the specified user ID does not exist.
+			FirebaseError: If an error occurs while retrieving the user.
+		"""
+
+		payload = {'localId' : [uid]}
+		return await _get_user(self.requests, self.credentials, payload)
+
+	async def get_user_by_email(self, email: str) -> UserRecord:
+		"""Gets the user data corresponding to the specified user email.
+
+		Args:
+			email: A user email address string.
+
+		Returns:
+			UserRecord: A user record instance.
+
+		Raises:
+			ValueError: If the email is None, empty or malformed.
+			UserNotFoundError: If no user exists for the specified email address.
+			FirebaseError: If an error occurs while retrieving the user.
+		"""
+
+		payload = {'email' : [email]}
+		return await _get_user(self.requests, self.credentials, payload)
+
+	async def get_user_by_phone_number(self, phone_number: str) -> UserRecord:
+		"""Gets the user data corresponding to the specified phone number.
+
+		Args:
+			phone_number: A phone number string.
+
+		Returns:
+			UserRecord: A user record instance.
+
+		Raises:
+			ValueError: If the phone number is ``None``, empty or malformed.
+			UserNotFoundError: If no user exists for the specified phone number.
+			FirebaseError: If an error occurs while retrieving the user.
+		"""
+
+		payload = {'phoneNumber' : [phone_number]}
+		return await _get_user(self.requests, self.credentials, payload)
+
+	async def delete_user(self, uid: str) -> None:
+		credentials = self.credentials
+		if not credentials.valid:
+			credentials.refresh(Request())
+
+		access_token = credentials.token
+		project_id = credentials.project_id
+
+		request_ref = "https://identitytoolkit.googleapis.com/v1/projects/{0}/accounts:delete".format(project_id)
+		payload = {'localId' : uid}
+
+		headers = {"Authorization": "Bearer " + access_token, "content-type": "application/json; charset=UTF-8"}
+
+		request_object = await self.requests.post(request_ref, headers=headers, json=payload)
+		raise_detailed_error(request_object)
+		response = request_object.json()
+		if not response or not response.get('kind'):
+			raise ValueError(f'Failed to delete user: {uid}.')
+
+	async def send_verify_and_change_email(self, id_token: str, new_email: str) -> None:
+		""" Send a verify-and-change-email OOB code.
+		Sends a ``VERIFY_AND_CHANGE_EMAIL`` request via the
+		Identity Toolkit ``sendOobCode`` endpoint.  The email
+		change takes effect only after the user clicks the
+		confirmation link sent to *new_email*.
+		| For more details:
+		| `Firebase Auth REST API | sendOobCode`_
+		.. _Firebase Auth REST API | sendOobCode:
+			https://firebase.google.com/docs/reference/rest/auth#section-send-email-verification
+		:type id_token: str
+		:param id_token: A Firebase Auth ID token for the user.
+		:type new_email: str
+		:param new_email: The new email address.
+		"""
+		request_ref = "https://identitytoolkit.googleapis.com/v1/accounts:sendOobCode?key={0}".format(self.api_key)
+		headers = {"content-type": "application/json; charset=UTF-8"}
+		data = {"requestType": "VERIFY_AND_CHANGE_EMAIL", "idToken": id_token, "newEmail": new_email}
+		request_object = await self.requests.post(request_ref, headers=headers, json=data)
+		raise_detailed_error(request_object)
+		response = request_object.json()
+		if not response or not response.get('kind'):
+			raise ValueError(f'Unable to send verification email.')
+
 
 def _token_expire_time(user):
 	""" Adds expire time of the token in the token dictionary.
@@ -695,3 +879,24 @@ def _token_host(provider):
 
 	elif provider == 'facebook.com':
 		return 'https://graph.facebook.com/v14.0/oauth/access_token'
+
+
+async def _get_users(requests, credentials, payload) -> list[UserRecord]:
+	if not credentials.valid:
+		credentials.refresh(Request())
+
+	access_token = credentials.token
+	project_id = credentials.project_id
+
+	request_ref = "https://identitytoolkit.googleapis.com/v1/projects/{0}/accounts:lookup".format(project_id)
+
+	headers = {"Authorization": "Bearer " + access_token, "content-type": "application/json; charset=UTF-8"}
+
+	request_object = await requests.post(request_ref, headers=headers, json=payload)
+	raise_detailed_error(request_object)
+	response = request_object.json()
+	return response.get("users", [])
+
+
+async def _get_user(requests, credentials, payload) -> UserRecord:
+	return (await _get_users(requests, credentials, payload))[0]
